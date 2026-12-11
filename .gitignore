@@ -1,0 +1,24 @@
+# Arquivos gerados pelo ROS 2
+build/
+install/
+log/
+
+# Ambientes virtuais
+.venv/
+.venv_yolo/
+
+# Arquivos temporários do Python
+__pycache__/
+*.pyc
+
+# Modelos de inteligência artificial
+*.pt
+*.onnx
+
+# Resultados gerados pelo YOLO
+runs/
+
+# Gravações
+*.mp4
+*.avi
+src/px4_msgs/

@@ -1,0 +1,15 @@
+TESTE 2 — CONTROLE DO DRONE PELO TECLADO (WASD)
+
+Terminal 1 — Micro XRCE-DDS Agent
+MicroXRCEAgent udp4 -p 8888
+
+Terminal 2 — PX4 + Gazebo
+cd ~/PX4-Autopilot
+make px4_sitl gz_x500
+
+QGroundControl: abrir e confirmar Ready for Takeoff.
+
+Terminal 3 — Controle WASD
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+ros2 run drone_monitor controle

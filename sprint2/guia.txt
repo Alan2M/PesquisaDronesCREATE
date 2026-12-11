@@ -1,0 +1,39 @@
+TERMINAL 1 - Gazebo + PX4
+
+cd ~/PX4-Autopilot
+PX4_GZ_WORLD=baylands make px4_sitl gz_x500_mono_cam
+
+
+TERMINAL 2 - Micro XRCE-DDS Agent
+
+MicroXRCEAgent udp4 -p 8888
+
+
+TERMINAL 3 - Ponte da câmera (automática)
+
+source /opt/ros/jazzy/setup.bash
+CAMERA=$(gz topic -l | grep '/camera/image$' | head -n 1)
+ros2 run ros_gz_image image_bridge "$CAMERA" --ros-args -r "$CAMERA":=/drone/camera/image_raw
+
+
+TERMINAL 4 - Controle do drone (Pygame)
+
+cd ~/ros2_ws/sprint2
+source .venv/bin/activate
+source /opt/ros/jazzy/setup.bash
+source ~/ros2_ws/install/setup.bash
+python controle_teclado.py
+
+
+TERMINAL 5 - Segmentação semântica (YOLO)
+
+cd ~/ros2_ws/sprint2
+source .venv_yolo/bin/activate
+source /opt/ros/jazzy/setup.bash
+python segmentacao.py
+
+
+TERMINAL 6 - RViz2
+
+source /opt/ros/jazzy/setup.bash
+rviz2
