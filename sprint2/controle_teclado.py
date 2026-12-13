@@ -1,4 +1,5 @@
 import math
+import os
 import time
 from pathlib import Path
 from datetime import datetime
@@ -6,10 +7,11 @@ import pygame
 import cv2
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
+from std_msgs.msg import Bool
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data, QoSProfile, ReliabilityPolicy
 from px4_msgs.msg import (
     OffboardControlMode,
     TrajectorySetpoint,
@@ -61,17 +63,38 @@ class ControleDrone(Node):
         self.bridge = CvBridge()
         self.frame = None
         self.ultimo_frame = 0.0
+        self.frame_segmentado = None
+        self.ultimo_frame_segmentado = 0.0
+        self.fps_original = 0.0
+        self.fps_segmentado = 0.0
+        self.reinicio_permitido = os.environ.get("SPRINT2_LAUNCHER") == "1"
+        self.confirmar_reinicio_ate = 0.0
+        self.botao_reinicio = pygame.Rect(970, 550, 290, 45)
+        self.ia_ativa = True
+        self.cache_imagens = {}
+        self.ultimo_video = 0.0
+        self.ultimo_monitor = 0.0
+        self.memoria = '--' 
         self.video = None
         self.pasta = Path(__file__).resolve().parent
         for nome in ('imagens', 'videos'):
             (self.pasta / nome).mkdir(exist_ok=True)
+        qos_imagem = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
         self.create_subscription(Image, '/drone/camera/image_raw',
-                                 self.receber_imagem, qos)
-        pygame.init()
-        self.tela = pygame.display.set_mode((1000, 740))
-        pygame.display.set_caption('Sprint 2 - Controle e camera do drone')
+                                 self.receber_imagem, qos_imagem)
+        self.create_subscription(Image, '/drone/camera/segmented',
+                                 self.receber_imagem_segmentada, qos_imagem)
+        self.pub_ia = self.create_publisher(Bool, '/drone/segmentation/enabled', 1)
+        self.create_timer(1.0, self.publicar_estado_ia)
+        # Evita criar threads de processamento OpenCV em excesso.
+        cv2.setNumThreads(1)
+        pygame.display.init()
+        pygame.font.init()
+        self.tela = pygame.display.set_mode((1280, 620))
+        pygame.display.set_caption('Sprint 2 - Controle e segmentacao')
         self.fonte = pygame.font.Font(None, 25)
         self.timer = self.create_timer(0.1, self.executar)
+        self.timer_interface = self.create_timer(0.1, self.desenhar)
         print('Aguardando telemetria do PX4 e imagens da camera...')
 
     def timestamp(self):
@@ -138,13 +161,14 @@ class ControleDrone(Node):
         self.pub_posicao.publish(alvo)
 
     def iniciar(self):
-        if self.estado != 'aguardando':
+        if self.estado not in ('aguardando', 'falha'):
+            print(f'Decolagem indisponivel: estado {self.estado}.')
             return
         if not self.conectado():
             print('Sem telemetria recente do PX4. Confira o Agent e o Gazebo.')
             return
         if not self.status.pre_flight_checks_pass or self.status.failsafe:
-            print('PX4 não está pronto para voo. Confira o QGroundControl.')
+            print('PX4 nao esta pronto para voo. Confira commander check e failsafe_flags.')
             return
         if self.pousado is not True or self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED:
             print('Aguardando confirmação de que o drone está no chão.')
@@ -201,7 +225,7 @@ class ControleDrone(Node):
             self.alvo[0] = self.origem[0] + dx * 100.0 / distancia
             self.alvo[1] = self.origem[1] + dy * 100.0 / distancia
 
-        print(f'Alvo: X={self.alvo[0]:.2f}, Y={self.alvo[1]:.2f}, altura={altura:.2f} m')
+        # Evita imprimir a cada movimento e sobrecarregar o terminal.
 
     def pousar(self):
         if self.estado not in ('preparando', 'voando', 'pousando', 'falha'):
@@ -212,14 +236,50 @@ class ControleDrone(Node):
         self.estado = 'pousando'
         print('Pouso solicitado. Aguarde a confirmação de pouso.')
 
+    @staticmethod
+    def atualizar_fps(anterior, ultimo, agora):
+        intervalo = agora - ultimo
+        if ultimo == 0 or intervalo > 2.0 or intervalo <= 0:
+            return 0.0
+        instantaneo = 1.0 / intervalo
+        return instantaneo if anterior == 0 else 0.85 * anterior + 0.15 * instantaneo
+
     def receber_imagem(self, msg):
         try:
             self.frame = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
-            self.ultimo_frame = time.monotonic()
-            if self.video is not None:
+            agora = time.monotonic()
+            self.fps_original = self.atualizar_fps(self.fps_original, self.ultimo_frame, agora)
+            self.ultimo_frame = agora
+            if self.video is not None and agora - self.ultimo_video >= 1.0 / 15:
                 self.video.write(self.frame)
+                self.ultimo_video = agora
         except Exception as erro:
-            self.get_logger().error(str(erro))
+            self.get_logger().error(str(erro), throttle_duration_sec=2.0)
+
+    def receber_imagem_segmentada(self, msg):
+        if not self.ia_ativa:
+            return
+        try:
+            self.frame_segmentado = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            agora = time.monotonic()
+            self.fps_segmentado = self.atualizar_fps(
+                self.fps_segmentado, self.ultimo_frame_segmentado, agora)
+            self.ultimo_frame_segmentado = agora
+        except Exception as erro:
+            self.get_logger().error(str(erro), throttle_duration_sec=2.0)
+
+    def publicar_estado_ia(self):
+        msg = Bool()
+        msg.data = self.ia_ativa
+        self.pub_ia.publish(msg)
+
+    def alternar_ia(self):
+        self.ia_ativa = not self.ia_ativa
+        self.frame_segmentado = None
+        self.ultimo_frame_segmentado = 0.0
+        self.fps_segmentado = 0.0
+        self.cache_imagens.pop('segmentada', None)
+        self.publicar_estado_ia()
 
     def camera_disponivel(self):
         return self.frame is not None and time.monotonic() - self.ultimo_frame < 2.0
@@ -250,6 +310,7 @@ class ControleDrone(Node):
         video = cv2.VideoWriter(str(caminho), cv2.VideoWriter_fourcc(*'mp4v'), 15.0, (w, h))
         if video.isOpened():
             self.video = video
+            self.ultimo_video = 0.0
             print(f'Gravando: {caminho}')
         else:
             video.release()
@@ -260,6 +321,21 @@ class ControleDrone(Node):
             self.estado = 'finalizado'
             return
         print('Pouse e aguarde desarmar antes de sair (L).')
+
+    def solicitar_reinicio(self):
+        if not self.reinicio_permitido:
+            print('Reinicio disponivel somente pelo iniciar_simulacao.py (SITL).')
+            return
+        agora = time.monotonic()
+        if agora >= self.confirmar_reinicio_ate:
+            self.confirmar_reinicio_ate = agora + 5.0
+            print('Pressione B ou clique novamente em ate 5 s para confirmar o reset SITL.')
+            return
+        if self.video is not None:
+            self.video.release()
+            self.video = None
+        self.estado = 'reiniciar'
+        print('Reinicio da simulacao solicitado.')
 
     def ler_teclado(self):
         movimentos = {
@@ -278,9 +354,20 @@ class ControleDrone(Node):
             if evento.type == pygame.QUIT:
                 self.solicitar_saida()
 
+            elif evento.type == pygame.MOUSEBUTTONDOWN and evento.button == 1:
+                if self.botao_reinicio.collidepoint(evento.pos):
+                    self.solicitar_reinicio()
+                    if self.estado == 'reiniciar':
+                        return
+
             elif evento.type == pygame.KEYDOWN:
 
-                if evento.key == pygame.K_t:
+                if evento.key == pygame.K_b:
+                    self.solicitar_reinicio()
+                    if self.estado == 'reiniciar':
+                        return
+
+                elif evento.key == pygame.K_t:
                     self.iniciar()
 
                 elif evento.key == pygame.K_l:
@@ -295,6 +382,9 @@ class ControleDrone(Node):
                 elif evento.key == pygame.K_r:
                     self.gravar()
 
+                elif evento.key == pygame.K_y:
+                    self.alternar_ia()
+
         # Movimentacao continua
         if self.estado == 'voando' and self.conectado() \
                 and self.offboard_armado() and pygame.key.get_focused():
@@ -305,32 +395,88 @@ class ControleDrone(Node):
                 if teclas[tecla]:
                     self.movimentar(movimento)
 
-    def desenhar(self):
-        self.tela.fill((25, 30, 40))
-        if self.frame is not None:
-            rgb = cv2.cvtColor(self.frame, cv2.COLOR_BGR2RGB)
-            h, w = rgb.shape[:2]
-            escala = min(960 / w, 540 / h)
+    def desenhar_imagem(self, chave, frame, instante, x, y, aviso):
+        largura, altura = 610, 390
+        pygame.draw.rect(self.tela, (15, 18, 25), (x, y, largura, altura))
+        if frame is None:
+            self.cache_imagens.pop(chave, None)
+            texto = self.fonte.render(aviso, True, (180, 180, 180))
+            self.tela.blit(texto, (x + (largura - texto.get_width()) // 2, y + altura // 2))
+            return
+        cache = self.cache_imagens.get(chave)
+        if cache is None or cache[0] != instante:
+            h, w = frame.shape[:2]
+            escala = min(largura / w, altura / h)
             tamanho = (max(1, int(w * escala)), max(1, int(h * escala)))
-            imagem = pygame.image.frombuffer(rgb.tobytes(), (w, h), 'RGB')
-            imagem = pygame.transform.scale(imagem, tamanho)
-            self.tela.blit(imagem, ((1000 - tamanho[0]) // 2, (560 - tamanho[1]) // 2))
+            reduzida = cv2.resize(frame, tamanho, interpolation=cv2.INTER_LINEAR)
+            rgb = cv2.cvtColor(reduzida, cv2.COLOR_BGR2RGB)
+            # convert() cria superficie independente do buffer temporario.
+            imagem = pygame.image.frombuffer(rgb.data, tamanho, 'RGB').convert()
+            cache = (instante, imagem)
+            self.cache_imagens[chave] = cache
+        imagem = cache[1]
+        self.tela.blit(imagem, (x + (largura - imagem.get_width()) // 2,
+                               y + (altura - imagem.get_height()) // 2))
+
+    def atualizar_memoria(self, agora):
+        if agora - self.ultimo_monitor < 2.0:
+            return
+        self.ultimo_monitor = agora
+        try:
+            with open('/proc/meminfo', encoding='ascii') as arquivo:
+                valores = {linha.split(':')[0]: int(linha.split()[1])
+                           for linha in arquivo if linha.startswith(('MemTotal:', 'MemAvailable:', 'SwapTotal:', 'SwapFree:'))}
+            total = valores['MemTotal'] / 1048576
+            usado = (valores['MemTotal'] - valores['MemAvailable']) / 1048576
+            swap = (valores['SwapTotal'] - valores['SwapFree']) / 1048576
+            self.memoria = f'RAM: {usado:.1f}/{total:.1f} GiB | Swap: {swap:.1f} GiB'
+        except (OSError, KeyError, ValueError):
+            self.memoria = 'RAM: indisponivel'
+
+    def desenhar(self):
+        if self.estado in ('finalizado', 'reiniciar'):
+            return
+        agora = time.monotonic()
+        self.atualizar_memoria(agora)
+        self.tela.fill((25, 30, 40))
+        camera_ok = self.camera_disponivel()
+        yolo_ok = (self.ia_ativa and self.frame_segmentado is not None
+                   and agora - self.ultimo_frame_segmentado < 2.0)
+        for titulo, x in [('Camera original', 20), ('Segmentacao semantica', 650)]:
+            self.tela.blit(self.fonte.render(titulo, True, (240, 240, 240)), (x, 15))
+        self.desenhar_imagem('original', self.frame if camera_ok else None,
+                             self.ultimo_frame, 20, 45, 'Aguardando camera...')
+        self.desenhar_imagem('segmentada', self.frame_segmentado if yolo_ok else None,
+                             self.ultimo_frame_segmentado, 650, 45,
+                             'Aguardando YOLO...' if self.ia_ativa else 'IA pausada (Y para ativar)')
         altura = '--' if self.origem is None or self.posicao is None else f'{self.origem[2] - self.posicao[2]:.1f} m'
+        px4 = 'OK' if self.conectado() else 'Sem telemetria'
+        yolo = 'OK' if yolo_ok else ('Aguardando' if self.ia_ativa else 'Pausado')
+        gravacao = 'REC' if self.video is not None else 'Parada'
         textos = [
-            f'Estado: {self.estado} | Altura relativa: {altura} | PX4: {"OK" if self.conectado() else "sem telemetria"}',
-            f'Camera: {"OK" if self.camera_disponivel() else "sem imagens recentes"} | Gravacao: {"REC" if self.video is not None else "parada"}',
-            'T: decolar | L: pousar | WASD: mover | Espaco: subir | X: descer',
-            'J/K: girar | F: fotografar | R: iniciar/parar video | Q/ESC: sair pousado',
-            'Cada toque: 0,5 m ou 10 graus. Limites: 30 m de altura e 100 m de raio.'
+            f'Estado: {self.estado} | Altura: {altura} | PX4: {px4} | YOLO: {yolo} | Gravacao: {gravacao}',
+            f'FPS recebidos: camera {self.fps_original if camera_ok else 0:.1f} | YOLO {self.fps_segmentado if yolo_ok else 0:.1f} | {self.memoria}',
+            'T: decolar | L: pousar | WASD: mover | Espaco: subir | X: descer | J/K: girar',
+            'F: fotografar | R: gravar camera original | Y: pausar/ativar IA | Q/ESC: sair pousado',
+            'Limites: 30 m de altura e 100 m de raio | Fluxos independentes, nao sincronizados'
         ]
         for i, texto in enumerate(textos):
-            self.tela.blit(self.fonte.render(texto, True, (240, 240, 240)), (20, 565 + i * 31))
+            self.tela.blit(self.fonte.render(texto, True, (240, 240, 240)), (20, 450 + i * 30))
+        confirmando = agora < self.confirmar_reinicio_ate
+        cor = (145, 75, 35) if confirmando else (50, 78, 110)
+        if not self.reinicio_permitido:
+            cor = (65, 65, 65)
+        pygame.draw.rect(self.tela, cor, self.botao_reinicio, border_radius=7)
+        rotulo = ('Confirmar reset SITL (B)' if confirmando else 'Reiniciar simulacao (B)')
+        if not self.reinicio_permitido:
+            rotulo = 'Reset: use o inicializador'
+        texto = self.fonte.render(rotulo, True, (240, 240, 240))
+        self.tela.blit(texto, texto.get_rect(center=self.botao_reinicio.center))
         pygame.display.flip()
 
     def executar(self):
         self.ler_teclado()
-        self.desenhar()
-        if self.estado == 'finalizado':
+        if self.estado in ('finalizado', 'reiniciar'):
             return
         agora = time.monotonic()
 
@@ -367,7 +513,9 @@ class ControleDrone(Node):
             if self.conectado() and self.pousado is True and self.status is not None and \
                     self.status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
                 self.estado = 'aguardando'
-                print('Pouso concluído. Pressione Q para sair.')
+                self.alvo = None
+                self.aviso_falha = False
+                print('Pouso concluido. Pressione T para decolar ou Q para sair.')
             elif self.conectado() and agora - self.ultimo_comando >= 2.0:
                 self.enviar_comando(VehicleCommand.VEHICLE_CMD_NAV_LAND)
                 self.ultimo_comando = agora
@@ -386,7 +534,7 @@ def main(args=None):
     node = None
     try:
         node = ControleDrone()
-        while rclpy.ok() and node.estado != 'finalizado':
+        while rclpy.ok() and node.estado not in ('finalizado', 'reiniciar'):
             rclpy.spin_once(node, timeout_sec=0.1)
     except KeyboardInterrupt:
         print('\nControle interrompido. Confira o estado do drone no PX4.')
@@ -396,7 +544,8 @@ def main(args=None):
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+    return 42 if node is not None and node.estado == 'reiniciar' else 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

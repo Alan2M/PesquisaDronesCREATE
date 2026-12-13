@@ -22,3 +22,4 @@ runs/
 *.mp4
 *.avi
 src/px4_msgs/
+logs_simulacao/
