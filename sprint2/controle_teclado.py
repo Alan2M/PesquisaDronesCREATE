@@ -212,14 +212,14 @@ class ControleDrone(Node):
             self.yaw_alvo += math.radians(10)
         self.yaw_alvo = math.atan2(math.sin(self.yaw_alvo), math.cos(self.yaw_alvo))
 
-        altura = max(1.0, min(30.0, self.origem[2] - self.alvo[2]))
+        altura = max(1.0, min(100.0, self.origem[2] - self.alvo[2]))
         self.alvo[2] = self.origem[2] - altura
         dx = self.alvo[0] - self.origem[0]
         dy = self.alvo[1] - self.origem[1]
         distancia = math.hypot(dx, dy)
-        if distancia > 100.0:
-            self.alvo[0] = self.origem[0] + dx * 100.0 / distancia
-            self.alvo[1] = self.origem[1] + dy * 100.0 / distancia
+        if distancia > 500.0:
+            self.alvo[0] = self.origem[0] + dx * 500.0 / distancia
+            self.alvo[1] = self.origem[1] + dy * 500.0 / distancia
 
         # Evita imprimir a cada movimento e sobrecarregar o terminal.
 
@@ -454,7 +454,7 @@ class ControleDrone(Node):
             f'FPS recebidos: camera {self.fps_original if camera_ok else 0:.1f} | YOLO {self.fps_segmentado if yolo_ok else 0:.1f} | {self.memoria}',
             'T: decolar | L: pousar | WASD: mover | Espaco: subir | X: descer | J/K: girar',
             'F: fotografar | R: gravar camera original | Y: pausar/ativar IA | Q/ESC: sair pousado',
-            'Limites: 30 m de altura e 100 m de raio | Fluxos independentes, nao sincronizados'
+            'Limites: 100 m de altura e 500 m de raio | Fluxos independentes, nao sincronizados'
         ]
         for i, texto in enumerate(textos):
             self.tela.blit(self.fonte.render(texto, True, (240, 240, 240)), (20, 450 + i * 30))
