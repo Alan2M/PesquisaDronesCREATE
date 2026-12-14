@@ -21,7 +21,6 @@ from px4_msgs.msg import (
     VehicleStatus,
 )
 
-
 class ControleDrone(Node):
     def __init__(self):
         super().__init__('controle_drone')
@@ -166,9 +165,6 @@ class ControleDrone(Node):
             return
         if not self.conectado():
             print('Sem telemetria recente do PX4. Confira o Agent e o Gazebo.')
-            return
-        if not self.status.pre_flight_checks_pass or self.status.failsafe:
-            print('PX4 nao esta pronto para voo. Confira commander check e failsafe_flags.')
             return
         if self.pousado is not True or self.status.arming_state == VehicleStatus.ARMING_STATE_ARMED:
             print('Aguardando confirmação de que o drone está no chão.')
@@ -478,6 +474,7 @@ class ControleDrone(Node):
         self.ler_teclado()
         if self.estado in ('finalizado', 'reiniciar'):
             return
+
         agora = time.monotonic()
 
         if self.estado in ('preparando', 'voando') and not self.conectado():
@@ -490,35 +487,57 @@ class ControleDrone(Node):
         if self.estado == 'preparando':
             self.publicar_controle()
             decorrido = agora - self.inicio_preparacao
-            if decorrido >= 2.0 and agora - self.ultimo_comando >= 1.0:
-                self.enviar_comando(VehicleCommand.VEHICLE_CMD_DO_SET_MODE, 1.0, 6.0)
-                self.enviar_comando(VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM, 1.0)
-                self.ultimo_comando = agora
 
             if self.offboard_armado():
                 self.estado = 'voando'
                 print('Offboard ARMADO! Use WASD. Pressione L para pousar.')
-            elif decorrido > 10.0:
+
+            elif decorrido > 15.0:
                 self.estado = 'falha'
                 print('Decolagem não confirmada. Confira avisos do PX4.')
+
+            elif decorrido >= 2.0 and agora - self.ultimo_comando >= 1.0:
+
+                if self.status is not None and \
+                        self.status.pre_flight_checks_pass and \
+                        not self.status.failsafe:
+
+                    self.enviar_comando(
+                        VehicleCommand.VEHICLE_CMD_DO_SET_MODE,
+                        1.0, 6.0
+                    )
+
+                    self.enviar_comando(
+                        VehicleCommand.VEHICLE_CMD_COMPONENT_ARM_DISARM,
+                        1.0
+                    )
+
+                else:
+                    print('Aguardando aprovação das verificações pré-voo...')
+
+                self.ultimo_comando = agora
 
         elif self.estado == 'voando':
             if not self.offboard_armado():
                 self.estado = 'falha'
                 print('PX4 saiu do Offboard/armado. Controle WASD suspenso.')
                 return
+
             self.publicar_controle()
 
         elif self.estado == 'pousando':
             if self.conectado() and self.pousado is True and self.status is not None and \
                     self.status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
+
                 self.estado = 'aguardando'
                 self.alvo = None
                 self.aviso_falha = False
                 print('Pouso concluido. Pressione T para decolar ou Q para sair.')
+
             elif self.conectado() and agora - self.ultimo_comando >= 2.0:
                 self.enviar_comando(VehicleCommand.VEHICLE_CMD_NAV_LAND)
                 self.ultimo_comando = agora
+
                 if agora - self.inicio_pouso > 15:
                     print('Pouso ainda não confirmado: confira o Gazebo/PX4.')
                     self.inicio_pouso = agora
@@ -526,8 +545,8 @@ class ControleDrone(Node):
     def fechar(self):
         if self.video is not None:
             self.video.release()
-        pygame.quit()
 
+        pygame.quit()
 
 def main(args=None):
     rclpy.init(args=args)

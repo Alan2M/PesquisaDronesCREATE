@@ -6,8 +6,46 @@ cd ~/ros2_ws/sprint2
 Com interface gráfica do Gazebo:
 python3 iniciar_simulacao.py --gui
 
-Sem segmentação semântica:
-python3 iniciar_simulacao.py --sem-yolo
+MUNDOS DISPONIVEIS:
 
-Alterar ambiente:
-python3 iniciar_simulacao.py --world forest
+Baylands:
+/usr/bin/python3 iniciar_simulacao.py --world baylands
+
+Forest:
+/usr/bin/python3 iniciar_simulacao.py --world forest
+
+Windy:
+/usr/bin/python3 iniciar_simulacao.py --world windy
+
+Ridge:
+/usr/bin/python3 iniciar_simulacao.py --world ridge
+
+Lawn:
+/usr/bin/python3 iniciar_simulacao.py --world lawn
+
+Default:
+/usr/bin/python3 iniciar_simulacao.py --world default
+
+Walls:
+/usr/bin/python3 iniciar_simulacao.py --world walls
+
+Aruco:
+/usr/bin/python3 iniciar_simulacao.py --world aruco
+
+Frictionless:
+/usr/bin/python3 iniciar_simulacao.py --world frictionless
+
+KTH Marinarium:
+/usr/bin/python3 iniciar_simulacao.py --world kth_marinarium
+
+KTH Space Lab:
+/usr/bin/python3 iniciar_simulacao.py --world kthspacelab
+
+Moving Platform:
+/usr/bin/python3 iniciar_simulacao.py --world moving_platform
+
+Rover:
+/usr/bin/python3 iniciar_simulacao.py --world rover
+
+Underwater:
+/usr/bin/python3 iniciar_simulacao.py --world underwater
