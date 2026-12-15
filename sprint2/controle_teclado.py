@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import time
@@ -7,7 +8,7 @@ import pygame
 import cv2
 from cv_bridge import CvBridge
 from sensor_msgs.msg import Image
-from std_msgs.msg import Bool
+from std_msgs.msg import Bool, String
 
 import rclpy
 from rclpy.node import Node
@@ -20,6 +21,7 @@ from px4_msgs.msg import (
     VehicleLandDetected,
     VehicleStatus,
 )
+
 
 class ControleDrone(Node):
     def __init__(self):
@@ -68,7 +70,10 @@ class ControleDrone(Node):
         self.fps_segmentado = 0.0
         self.reinicio_permitido = os.environ.get("SPRINT2_LAUNCHER") == "1"
         self.confirmar_reinicio_ate = 0.0
-        self.botao_reinicio = pygame.Rect(970, 550, 290, 45)
+        self.botao_reinicio = pygame.Rect(970, 650, 290, 45)
+        self.legendas = {}
+        self.stamp_segmentado = None
+        self.pagina_legenda = 0
         self.ia_ativa = True
         self.cache_imagens = {}
         self.ultimo_video = 0.0
@@ -83,15 +88,18 @@ class ControleDrone(Node):
                                  self.receber_imagem, qos_imagem)
         self.create_subscription(Image, '/drone/camera/segmented',
                                  self.receber_imagem_segmentada, qos_imagem)
+        self.create_subscription(String, '/drone/camera/segmentation_info',
+                                 self.receber_legenda, qos_imagem)
         self.pub_ia = self.create_publisher(Bool, '/drone/segmentation/enabled', 1)
         self.create_timer(1.0, self.publicar_estado_ia)
         # Evita criar threads de processamento OpenCV em excesso.
         cv2.setNumThreads(1)
         pygame.display.init()
         pygame.font.init()
-        self.tela = pygame.display.set_mode((1280, 620))
+        self.tela = pygame.display.set_mode((1280, 720))
         pygame.display.set_caption('Sprint 2 - Controle e segmentacao')
         self.fonte = pygame.font.Font(None, 25)
+        self.fonte_legenda = pygame.font.Font(None, 21)
         self.timer = self.create_timer(0.1, self.executar)
         self.timer_interface = self.create_timer(0.1, self.desenhar)
         print('Aguardando telemetria do PX4 e imagens da camera...')
@@ -257,12 +265,25 @@ class ControleDrone(Node):
             return
         try:
             self.frame_segmentado = self.bridge.imgmsg_to_cv2(msg, desired_encoding='bgr8')
+            self.stamp_segmentado = (msg.header.stamp.sec, msg.header.stamp.nanosec)
             agora = time.monotonic()
             self.fps_segmentado = self.atualizar_fps(
                 self.fps_segmentado, self.ultimo_frame_segmentado, agora)
             self.ultimo_frame_segmentado = agora
         except Exception as erro:
             self.get_logger().error(str(erro), throttle_duration_sec=2.0)
+
+    def receber_legenda(self, msg):
+        if not self.ia_ativa:
+            return
+        try:
+            info = json.loads(msg.data)
+            stamp = tuple(info['stamp'])
+            self.legendas[stamp] = info['classes']
+            while len(self.legendas) > 8:
+                self.legendas.pop(next(iter(self.legendas)))
+        except (ValueError, TypeError, KeyError) as erro:
+            self.get_logger().warning(f'Legenda invalida: {erro}', throttle_duration_sec=5.0)
 
     def publicar_estado_ia(self):
         msg = Bool()
@@ -275,6 +296,9 @@ class ControleDrone(Node):
         self.ultimo_frame_segmentado = 0.0
         self.fps_segmentado = 0.0
         self.cache_imagens.pop('segmentada', None)
+        self.legendas.clear()
+        self.stamp_segmentado = None
+        self.pagina_legenda = 0
         self.publicar_estado_ia()
 
     def camera_disponivel(self):
@@ -378,6 +402,12 @@ class ControleDrone(Node):
                 elif evento.key == pygame.K_r:
                     self.gravar()
 
+                elif evento.key == pygame.K_PAGEUP:
+                    self.pagina_legenda = max(0, self.pagina_legenda - 1)
+
+                elif evento.key == pygame.K_PAGEDOWN:
+                    self.pagina_legenda += 1
+
                 elif evento.key == pygame.K_y:
                     self.alternar_ia()
 
@@ -429,6 +459,34 @@ class ControleDrone(Node):
         except (OSError, KeyError, ValueError):
             self.memoria = 'RAM: indisponivel'
 
+    def desenhar_legenda(self, yolo_ok):
+        pygame.draw.rect(self.tela, (34, 41, 54), (20, 438, 1240, 106), border_radius=6)
+        classes = self.legendas.get(self.stamp_segmentado, []) if yolo_ok else []
+        total = len(classes)
+        por_pagina = 12
+        paginas = max(1, (total + por_pagina - 1) // por_pagina)
+        self.pagina_legenda = min(self.pagina_legenda, paginas - 1)
+        titulo = f'Classes identificadas ({total}) | Cobertura da imagem (%)'
+        if paginas > 1:
+            titulo += f' | Pagina {self.pagina_legenda + 1}/{paginas} (PgUp/PgDn)'
+        self.tela.blit(self.fonte.render(titulo, True, (240, 240, 240)), (30, 443))
+        if not classes:
+            aviso = 'IA pausada' if not self.ia_ativa else 'Aguardando classes da imagem...'
+            self.tela.blit(self.fonte_legenda.render(aviso, True, (180, 180, 180)), (30, 475))
+            return
+        inicio = self.pagina_legenda * por_pagina
+        for i, classe in enumerate(classes[inicio:inicio + por_pagina]):
+            x, y = 30 + (i % 4) * 305, 468 + (i // 4) * 24
+            cor = tuple(classe['cor'])
+            pygame.draw.rect(self.tela, cor, (x, y + 1, 16, 16), border_radius=2)
+            nome = str(classe['nome'])
+            percentual = f" {classe['percentual']:.1f}%"
+            texto = nome + percentual
+            while self.fonte_legenda.size(texto)[0] > 275 and len(nome) > 1:
+                nome = nome[:-1]
+                texto = nome + '...' + percentual
+            self.tela.blit(self.fonte_legenda.render(texto, True, (240, 240, 240)), (x + 23, y))
+
     def desenhar(self):
         if self.estado in ('finalizado', 'reiniciar'):
             return
@@ -445,6 +503,7 @@ class ControleDrone(Node):
         self.desenhar_imagem('segmentada', self.frame_segmentado if yolo_ok else None,
                              self.ultimo_frame_segmentado, 650, 45,
                              'Aguardando YOLO...' if self.ia_ativa else 'IA pausada (Y para ativar)')
+        self.desenhar_legenda(yolo_ok)
         altura = '--' if self.origem is None or self.posicao is None else f'{self.origem[2] - self.posicao[2]:.1f} m'
         px4 = 'OK' if self.conectado() else 'Sem telemetria'
         yolo = 'OK' if yolo_ok else ('Aguardando' if self.ia_ativa else 'Pausado')
@@ -457,7 +516,7 @@ class ControleDrone(Node):
             'Limites: 100 m de altura e 500 m de raio | Fluxos independentes, nao sincronizados'
         ]
         for i, texto in enumerate(textos):
-            self.tela.blit(self.fonte.render(texto, True, (240, 240, 240)), (20, 450 + i * 30))
+            self.tela.blit(self.fonte.render(texto, True, (240, 240, 240)), (20, 550 + i * 30))
         confirmando = agora < self.confirmar_reinicio_ate
         cor = (145, 75, 35) if confirmando else (50, 78, 110)
         if not self.reinicio_permitido:
@@ -474,7 +533,6 @@ class ControleDrone(Node):
         self.ler_teclado()
         if self.estado in ('finalizado', 'reiniciar'):
             return
-
         agora = time.monotonic()
 
         if self.estado in ('preparando', 'voando') and not self.conectado():
@@ -487,7 +545,6 @@ class ControleDrone(Node):
         if self.estado == 'preparando':
             self.publicar_controle()
             decorrido = agora - self.inicio_preparacao
-
             if self.offboard_armado():
                 self.estado = 'voando'
                 print('Offboard ARMADO! Use WASD. Pressione L para pousar.')
@@ -522,22 +579,18 @@ class ControleDrone(Node):
                 self.estado = 'falha'
                 print('PX4 saiu do Offboard/armado. Controle WASD suspenso.')
                 return
-
             self.publicar_controle()
 
         elif self.estado == 'pousando':
             if self.conectado() and self.pousado is True and self.status is not None and \
                     self.status.arming_state != VehicleStatus.ARMING_STATE_ARMED:
-
                 self.estado = 'aguardando'
                 self.alvo = None
                 self.aviso_falha = False
                 print('Pouso concluido. Pressione T para decolar ou Q para sair.')
-
             elif self.conectado() and agora - self.ultimo_comando >= 2.0:
                 self.enviar_comando(VehicleCommand.VEHICLE_CMD_NAV_LAND)
                 self.ultimo_comando = agora
-
                 if agora - self.inicio_pouso > 15:
                     print('Pouso ainda não confirmado: confira o Gazebo/PX4.')
                     self.inicio_pouso = agora
@@ -545,8 +598,8 @@ class ControleDrone(Node):
     def fechar(self):
         if self.video is not None:
             self.video.release()
-
         pygame.quit()
+
 
 def main(args=None):
     rclpy.init(args=args)
